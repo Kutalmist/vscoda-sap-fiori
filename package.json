@@ -13,7 +13,8 @@
     "preinstall": "node scripts/check-node.js",
     "start": "node scripts/start.js",
     "test": "node test/print-tree.js",
-    "package": "vsce package"
+    "package": "vsce package",
+    "git-push": "node scripts/git-push.js"
   },
   "categories": [
     "Other"
