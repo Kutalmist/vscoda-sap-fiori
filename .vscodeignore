@@ -1,0 +1,7 @@
+.axet-code/**
+test/**
+scripts/gen-icon.js
+DEVLOG.md
+.vscodeignore
+.gitignore
+*.vsix

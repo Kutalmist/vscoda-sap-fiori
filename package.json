@@ -1,0 +1,108 @@
+{
+  "name": "kuti-sap",
+  "displayName": "Kuti Sap",
+  "description": "SAPUILANDSCAPE.xml dosyasini okuyup renkli agac yapisinda gosterir",
+  "version": "0.0.1",
+  "publisher": "kuti-sap",
+  "icon": "resources/icon.png",
+  "engines": {
+    "node": ">=16.0.0",
+    "vscode": "^1.70.0"
+  },
+  "scripts": {
+    "preinstall": "node scripts/check-node.js",
+    "start": "node scripts/start.js",
+    "test": "node test/print-tree.js",
+    "package": "vsce package"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:kutiSapView",
+    "onCommand:kutiSap.openLandscape"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "kutiSapContainer",
+          "title": "Kuti Sap",
+          "icon": "resources/icon.svg"
+        }
+      ]
+    },
+    "views": {
+      "kutiSapContainer": [
+        {
+          "id": "kutiSapView",
+          "name": "SAP Landscape"
+        }
+      ]
+    },
+    "commands": [
+      {
+        "command": "kutiSap.openLandscape",
+        "title": "Kuti Sap: Landscape Dosyasi Ac",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "kutiSap.refresh",
+        "title": "Kuti Sap: Yenile",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "kutiSap.connect",
+        "title": "Kuti Sap: SAP GUI ile Baglan",
+        "icon": "$(sign-in)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "kutiSap.openLandscape",
+          "when": "view == kutiSapView",
+          "group": "navigation"
+        },
+        {
+          "command": "kutiSap.refresh",
+          "when": "view == kutiSapView",
+          "group": "navigation"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "kutiSap.connect",
+          "when": "view == kutiSapView && (viewItem == Item-connectable || viewItem == Service-connectable)",
+          "group": "inline"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "Kuti Sap",
+      "properties": {
+        "kutiSap.sapshcutPath": {
+          "type": "string",
+          "default": "",
+          "description": "sapshcut.exe dosyasinin tam yolu. Bos birakilirsa varsayilan SAP GUI kurulum yollari denenir."
+        },
+        "kutiSap.pythonPath": {
+          "type": "string",
+          "default": "py",
+          "description": "ADT login testi icin kullanilacak Python calistiricisi (py, python, python3)."
+        },
+        "kutiSap.sapToolkitScriptsPath": {
+          "type": "string",
+          "default": "",
+          "description": "sap-toolkit'in sap-adt-readonly/scripts klasorunun tam yolu. Bos birakilirsa %USERPROFILE%\\.axet-code\\skills\\sap-adt-readonly\\scripts kullanilir."
+        },
+        "kutiSap.connAdtDir": {
+          "type": "string",
+          "default": "",
+          "description": ".conn_adt dosyasinin bulundugu klasor. Bos birakilirsa %USERPROFILE% kullanilir."
+        }
+      }
+    }
+  }
+}
