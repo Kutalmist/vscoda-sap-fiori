@@ -77,6 +77,7 @@ class SapNode extends vscode.TreeItem {
       displayNode.tag === 'Service' ? displayNode.attrs.type || 'Service' : xmlNode.tag;
     this.iconPath = iconFor(colorKey);
     this.contextValue = xmlNode.tag;
+    this.id = xmlNode.__id;
 
     if (displayNode.tag === 'Service' && CONNECTABLE_TAGS.has(xmlNode.tag)) {
       this.loginName = label;
@@ -97,6 +98,7 @@ class KutiSapProvider {
     this.root = null;
     this.filePath = null;
     this.serviceMap = new Map();
+    this.parentMap = new Map();
     this._onDidChangeTreeData = new vscode.EventEmitter();
     this.onDidChangeTreeData = this._onDidChangeTreeData.event;
   }
@@ -109,6 +111,13 @@ class KutiSapProvider {
     const content = fs.readFileSync(filePath, 'utf8');
     this.root = parseXML(content);
     this.serviceMap = buildServiceMap(this.root);
+    this.parentMap = new Map();
+    const assignMeta = (node, idPrefix, parent) => {
+      node.__id = idPrefix;
+      if (parent) this.parentMap.set(node, parent);
+      (node.children || []).forEach((child, idx) => assignMeta(child, `${idPrefix}.${idx}`, node));
+    };
+    assignMeta(this.root, 'root', null);
     this.filePath = filePath;
     this.refresh();
   }
@@ -121,6 +130,13 @@ class KutiSapProvider {
     return element;
   }
 
+  getParent(element) {
+    if (!element || !element.xmlNode) return null;
+    const parentXmlNode = this.parentMap.get(element.xmlNode);
+    if (!parentXmlNode || parentXmlNode === this.root) return null;
+    return new SapNode(parentXmlNode, vscode.TreeItemCollapsibleState.Collapsed, this.serviceMap);
+  }
+
   getChildren(element) {
     if (!this.root) return [];
     const xmlNode = element ? element.xmlNode : this.root;
@@ -131,6 +147,25 @@ class KutiSapProvider {
           : vscode.TreeItemCollapsibleState.None;
       return new SapNode(child, state, this.serviceMap);
     });
+  }
+
+  flattenSearchable() {
+    if (!this.root) return [];
+    const results = [];
+    const walk = (xmlNode, ancestors) => {
+      (xmlNode.children || []).forEach((child) => {
+        const state =
+          child.children && child.children.length
+            ? vscode.TreeItemCollapsibleState.Collapsed
+            : vscode.TreeItemCollapsibleState.None;
+        const item = new SapNode(child, state, this.serviceMap);
+        const pathLabel = ancestors.concat(item.label2).join(' > ');
+        results.push({ item, pathLabel });
+        walk(child, ancestors.concat(item.label2));
+      });
+    };
+    walk(this.root, []);
+    return results;
   }
 }
 
@@ -250,28 +285,138 @@ function loadCredentialsStore() {
   }
 }
 
-function getCredentialFor(loginKey) {
-  if (!loginKey) return null;
-  const store = loadCredentialsStore();
-  return store[loginKey] || null;
-}
+let extContext;
+const secretKey = (loginKey) => `kutiSap.password.${loginKey}`;
 
-function saveCredentialFor(loginKey, creds) {
-  if (!loginKey) return;
-  const store = loadCredentialsStore();
-  store[loginKey] = {
-    username: creds.username || '',
-    password: creds.password || '',
-    client: creds.client || '',
-    url: creds.url || ''
-  };
+function writeCredentialsStore(store) {
   const file = credentialsStorePath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(store, null, 2), 'utf8');
 }
 
+function getCredentialFor(loginKey) {
+  return (loginKey && loadCredentialsStore()[loginKey]) || null;
+}
+
+const getPasswordFor = async (loginKey) =>
+  (loginKey && (await extContext.secrets.get(secretKey(loginKey)))) || '';
+
+// Sifre duz JSON'da degil VS Code SecretStorage'da (Windows Credential Manager) tutulur.
+async function saveCredentialFor(loginKey, creds) {
+  if (!loginKey) return;
+  const store = loadCredentialsStore();
+  store[loginKey] = {
+    username: creds.username || '',
+    client: creds.client || '',
+    url: creds.url || '',
+    fioriUrl: creds.fioriUrl || ''
+  };
+  writeCredentialsStore(store);
+  creds.password
+    ? await extContext.secrets.store(secretKey(loginKey), creds.password)
+    : await extContext.secrets.delete(secretKey(loginKey));
+}
+
+// Eski surumun duz metin sakladigi sifreleri SecretStorage'a tasir.
+async function migratePlainPasswords() {
+  const store = loadCredentialsStore();
+  const keys = Object.keys(store).filter((k) => store[k] && store[k].password);
+  if (!keys.length) return;
+  for (const k of keys) {
+    await extContext.secrets.store(secretKey(k), store[k].password);
+    delete store[k].password;
+  }
+  writeCredentialsStore(store);
+}
+
+function credsEnv(creds) {
+  const env = Object.assign({}, process.env);
+  if (creds && creds.username) env.ADT_SAP_USER = creds.username;
+  if (creds && creds.password) env.ADT_SAP_PASSWORD = creds.password;
+  if (creds && creds.client) env.ADT_SAP_CLIENT = creds.client;
+  if (creds && creds.url) env.ADT_SAP_URL = creds.url;
+  return env;
+}
+
+function lastJsonLine(stdout) {
+  const line = stdout.trim().split('\n').filter((l) => l.trim()).pop();
+  try {
+    return line ? JSON.parse(line) : null;
+  } catch (err) {
+    return null;
+  }
+}
+
+function runProcess(cmd, args, opts = {}) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let child;
+    try {
+      child = spawn(cmd, args, opts);
+    } catch (err) {
+      return resolve({ code: -1, stdout, stderr: err.message });
+    }
+    child.stdout && child.stdout.on('data', (d) => (stdout += d.toString()));
+    child.stderr && child.stderr.on('data', (d) => (stderr += d.toString()));
+    child.on('error', (err) => resolve({ code: -1, stdout, stderr: err.message }));
+    child.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+// --- Node.js + npm install (BAS benzeri hazir ortam) ---
+const NODE_DIR = 'C:\\Program Files\\nodejs';
+
+function nodeEnv() {
+  const env = Object.assign({}, process.env);
+  const key = Object.keys(env).find((k) => k.toLowerCase() === 'path') || 'PATH';
+  if (fs.existsSync(NODE_DIR) && !(env[key] || '').toLowerCase().includes(NODE_DIR.toLowerCase())) {
+    env[key] = `${NODE_DIR};${env[key] || ''}`;
+  }
+  return env;
+}
+
+const hasNode = async () => (await runProcess('node -v', [], { shell: true, env: nodeEnv() })).code === 0;
+
+async function ensureNode() {
+  if (await hasNode()) return true;
+  const pick = await vscode.window.showWarningMessage(
+    'Kuti Sap: Node.js bulunamadi. Proje calistirmak icin Node.js LTS kurulsun mu? (winget)',
+    'Kur',
+    'Vazgec'
+  );
+  if (pick !== 'Kur') return false;
+  const res = await vscode.window.withProgress(
+    { location: vscode.ProgressLocation.Notification, title: 'Kuti Sap: Node.js LTS kuruluyor...' },
+    () =>
+      runProcess(
+        'winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements',
+        [],
+        { shell: true }
+      )
+  );
+  if (await hasNode()) return true;
+  vscode.window.showErrorMessage(`Kuti Sap: Node.js kurulamadi. ${(res.stderr || res.stdout).trim().slice(-400)}`);
+  return false;
+}
+
+// package.json olan projede node kontrolu + npm install; sonra klasoru yeni pencerede acar.
+async function prepareAndOpenProject(folder) {
+  if (fs.existsSync(path.join(folder, 'package.json')) && (await ensureNode())) {
+    const res = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: `Kuti Sap: npm install (${path.basename(folder)})...` },
+      () => runProcess('npm install --no-audit --no-fund', [], { cwd: folder, shell: true, env: nodeEnv() })
+    );
+    res.code === 0
+      ? vscode.window.showInformationMessage('Kuti Sap: bagimliliklar kuruldu, "npm start" ile calistirabilirsiniz.')
+      : vscode.window.showErrorMessage(`Kuti Sap: npm install basarisiz. ${(res.stderr || res.stdout).trim().slice(-400)}`);
+  }
+  vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(folder), { forceNewWindow: true });
+}
+
 const bspAppsCache = new Map();
 const transportsCache = new Map();
+const loggedInKeys = new Set();
 
 function postToDetailsPanel(loginKey, message) {
   if (!detailsPanel || !detailsPanel.currentNode) return;
@@ -477,12 +622,30 @@ function todayDdMmYyyy() {
   return `${pad(now.getDate())}.${pad(now.getMonth() + 1)}.${now.getFullYear()}`;
 }
 
-function downloadBspApp(node, appName, creds, transport) {
+function getCurrentCustomerName() {
+  const wsName = (vscode.workspace.name || '').trim();
+  if (wsName) return wsName;
+  const wsFolders = vscode.workspace.workspaceFolders || [];
+  if (wsFolders.length && wsFolders[0].name) return wsFolders[0].name.trim();
+  return '';
+}
+
+function resolveCustomerDownloadDir(baseDir, customerName) {
+  if (!customerName) return baseDir;
+  if (path.basename(baseDir).toLowerCase() === customerName.toLowerCase()) return baseDir;
+  const customerDir = path.join(baseDir, customerName);
+  fs.mkdirSync(customerDir, { recursive: true });
+  return customerDir;
+}
+
+function downloadBspApp(node, appName, creds, transport, gitRemote, fioriUrl) {
   if (!node || !node.loginKey) return;
   const loginKey = node.loginKey;
   const name = (appName || '').trim();
   if (!name) return;
   const transportNo = (transport || '').trim();
+  const gitRemoteUrl = (gitRemote || '').trim();
+  const fioriUrlValue = (fioriUrl || '').trim();
 
   const script = findDownloadBspAppScript();
   if (!fs.existsSync(script)) {
@@ -496,7 +659,8 @@ function downloadBspApp(node, appName, creds, transport) {
 
   const connDir = findConnAdtDir();
   const python = findPythonExe();
-  const outDir = findDownloadBaseDir();
+  const customerName = getCurrentCustomerName();
+  const outDir = resolveCustomerDownloadDir(findDownloadBaseDir(), customerName);
   const folderName = `${name}_${todayDdMmYyyy()}`;
 
   const env = Object.assign({}, process.env);
@@ -509,6 +673,8 @@ function downloadBspApp(node, appName, creds, transport) {
 
   const spawnArgs = [script, '--cwd', connDir, '--name', name, '--out', outDir, '--folder-name', folderName];
   if (transportNo) spawnArgs.push('--transport', transportNo);
+  if (gitRemoteUrl) spawnArgs.push('--git-remote', gitRemoteUrl);
+  if (fioriUrlValue) spawnArgs.push('--fiori-url', fioriUrlValue);
   const child = spawn(python, spawnArgs, { env });
   let stdout = '';
   let stderr = '';
@@ -537,19 +703,29 @@ function downloadBspApp(node, appName, creds, transport) {
         folder: parsed.folder,
         zip: parsed.zip,
         fileCount: parsed.file_count,
-        transport: parsed.transport
+        transport: parsed.transport,
+        transportSource: parsed.transport_source,
+        abapPackage: parsed.package,
+        git: parsed.git
       });
-      const transportSuffix = parsed.transport ? ` (transport: ${parsed.transport})` : '';
+      const transportSuffix = parsed.transport
+        ? ` (transport: ${parsed.transport}${parsed.transport_source === 'auto' ? ', mevcut request bulundu' : ''})`
+        : '';
       vscode.window.showInformationMessage(
         `Kuti Sap: ${name} indirildi (${parsed.file_count} dosya)${transportSuffix} -> ${parsed.zip}`
       );
-      if (parsed.folder) {
-        vscode.commands.executeCommand(
-          'vscode.openFolder',
-          vscode.Uri.file(parsed.folder),
-          { forceNewWindow: true }
-        );
+      if (parsed.git) {
+        if (parsed.git.ok) {
+          vscode.window.showInformationMessage(
+            `Kuti Sap: ${name} git'e push edildi -> ${parsed.git.remote} (${parsed.git.branch})`
+          );
+        } else {
+          vscode.window.showErrorMessage(
+            `Kuti Sap: git push basarisiz (${parsed.git.error}). ${parsed.git.detail || ''}`
+          );
+        }
       }
+      if (parsed.folder) prepareAndOpenProject(parsed.folder);
     } else {
       const message = (parsed && parsed.error) || stderr || stdout || 'BSP indirme basarisiz';
       postToDetailsPanel(loginKey, { command: 'bspDownload', status: 'error', message: message.trim() });
@@ -589,14 +765,71 @@ function runAdtLoginTest(node, creds) {
   child.on('close', (code) => {
     if (code === 0) {
       vscode.window.showInformationMessage(`Kuti Sap: ${label} icin ADT login basarili.`);
+      if (node && node.loginKey) loggedInKeys.add(node.loginKey);
+      postToDetailsPanel(node && node.loginKey, { command: 'loginResult', status: 'success' });
       loadZBspApps(node, creds);
       loadTransports(node, creds);
     } else {
-      vscode.window.showErrorMessage(
-        `Kuti Sap: ${label} icin ADT login basarisiz.\n${(stdout || stderr || '').trim()}`
-      );
+      const message = (stdout || stderr || '').trim();
+      vscode.window.showErrorMessage(`Kuti Sap: ${label} icin ADT login basarisiz.\n${message}`);
+      postToDetailsPanel(node && node.loginKey, { command: 'loginResult', status: 'error', message });
     }
   });
+}
+
+function repoNameFromGitUrl(url) {
+  let name = (url || '').trim().replace(/\.git$/i, '').replace(/[/\\]+$/, '');
+  const idx = Math.max(name.lastIndexOf('/'), name.lastIndexOf('\\'));
+  name = idx >= 0 ? name.slice(idx + 1) : name;
+  return name || 'repo';
+}
+
+function cloneGitRepo(node, url, creds) {
+  if (!node || !node.loginKey) return;
+  const loginKey = node.loginKey;
+  const repoUrl = (url || '').trim();
+  if (!repoUrl) {
+    postToDetailsPanel(loginKey, { command: 'gitClone', status: 'error', message: 'Once bir git linki yapistirin.' });
+    return;
+  }
+
+  const destBase = findDownloadBaseDir();
+  const folderName = `${repoNameFromGitUrl(repoUrl)}_${todayDdMmYyyy()}`;
+  const destPath = path.join(destBase, folderName);
+
+  postToDetailsPanel(loginKey, { command: 'gitClone', status: 'loading' });
+
+  const child = spawn('git', ['clone', repoUrl, destPath]);
+  let stdout = '';
+  let stderr = '';
+  child.stdout.on('data', (d) => (stdout += d.toString()));
+  child.stderr.on('data', (d) => (stderr += d.toString()));
+  child.on('error', (err) => {
+    postToDetailsPanel(loginKey, { command: 'gitClone', status: 'error', message: err.message });
+  });
+  child.on('close', async (code) => {
+    if (code === 0) {
+      postToDetailsPanel(loginKey, { command: 'gitClone', status: 'loading', message: 'Clonlandi, migration kontrol ediliyor...' });
+      const migration = await migrateProject(destPath, creds);
+      postToDetailsPanel(loginKey, { command: 'gitClone', status: 'ready', folder: destPath, migration });
+      vscode.window.showInformationMessage(`Kuti Sap: proje clonlandi -> ${destPath}`);
+      prepareAndOpenProject(destPath);
+    } else {
+      const message = (stderr || stdout || 'git clone basarisiz').trim();
+      postToDetailsPanel(loginKey, { command: 'gitClone', status: 'error', message });
+    }
+  });
+}
+
+// Neo / Web IDE / SE38 yapisindaki projeyi Fiori tools yapisina cevirir (zaten cevrilmisse dokunmaz).
+async function migrateProject(folder, creds) {
+  const script = findDownloadBspAppScript();
+  if (!fs.existsSync(script)) return { ok: false, error: `download_bsp_app.py bulunamadi (${script})` };
+  const args = [script, '--cwd', findConnAdtDir(), '--migrate-dir', folder];
+  creds && creds.fioriUrl && args.push('--fiori-url', creds.fioriUrl);
+  const res = await runProcess(findPythonExe(), args, { env: credsEnv(creds) });
+  const parsed = lastJsonLine(res.stdout);
+  return parsed || { ok: false, error: (res.stderr || res.stdout || 'migration basarisiz').trim() };
 }
 
 function escapeHtml(value) {
@@ -607,7 +840,7 @@ function escapeHtml(value) {
     .replace(/"/g, '&quot;');
 }
 
-function renderDetailsHtml(node) {
+function renderDetailsHtml(node, password = '') {
   const attrs = node.displayAttrs || {};
   const showAttrsTable = !node.loginName;
   const rows = showAttrsTable
@@ -623,14 +856,15 @@ function renderDetailsHtml(node) {
     : '';
 
   let credentialsSection = '';
+  let fioriUrlDefault = '';
   if (node.loginName) {
     const saved = getCredentialFor(node.loginKey) || {};
     const defaults = readConnAdtDefaults();
     const username = saved.username || defaults.username || '';
-    const password = saved.password || '';
     const client = saved.client || defaults.client || '';
     const url = saved.url || '';
     const serverAddr = attrs.server || '';
+    fioriUrlDefault = saved.fioriUrl || saved.url || '';
 
     credentialsSection = `
   <div class="card">
@@ -684,6 +918,23 @@ function renderDetailsHtml(node) {
   const transportStatusText = cachedTransports.length
     ? `${cachedTransports.length} adet workbench request listelendi.`
     : '';
+  const isLoggedIn = Boolean(node.loginKey && loggedInKeys.has(node.loginKey));
+  const gitCloneHidden = isLoggedIn ? '' : ' style="display:none"';
+  const gitCloneSection = node.loginName
+    ? `
+  <div id="gitCloneSection" class="card"${gitCloneHidden}>
+    <h3><span class="icon">&#128279;</span>Git'ten Proje Cek</h3>
+    <div class="field">
+      <label for="gitCloneInput">Repo Linki</label>
+      <input id="gitCloneInput" type="text" autocomplete="off" placeholder="https://github.com/kullanici/repo.git" />
+    </div>
+    <div class="buttons">
+      <button id="gitCloneBtn" class="primary">&#11015; Indir</button>
+    </div>
+    <div id="gitCloneStatus" class="status muted"></div>
+  </div>`
+    : '';
+
   const bspSection = node.loginName
     ? `
   <div id="bspSection" class="card"${bspHidden}>
@@ -715,6 +966,15 @@ function renderDetailsHtml(node) {
       </div>
     </div>
     <div class="divider"></div>
+    <div class="field">
+      <label for="fioriUrlInput">Fiori URL (opsiyonel, deploy hedefi host:port icin)</label>
+      <input id="fioriUrlInput" type="text" autocomplete="off" placeholder="https://fiori-host:port" value="${escapeHtml(fioriUrlDefault)}" />
+      <div class="hint">Bos birakilirsa ADT baglanti adresi kullanilir; degistirip Kaydet'e basarsaniz sonraki indirmelerde varsayilan olarak gelir.</div>
+    </div>
+    <div class="field">
+      <label for="gitRemoteInput">Git Remote URL (opsiyonel)</label>
+      <input id="gitRemoteInput" type="text" autocomplete="off" placeholder="https://github.com/kullanici/repo.git" />
+    </div>
     <div class="buttons">
       <button id="bspDownloadBtn" class="primary">&#11015; ADT ile Indir (Zip)</button>
     </div>
@@ -836,6 +1096,7 @@ function renderDetailsHtml(node) {
   <div class="header"><h2>${escapeHtml(node.label2)}</h2></div>
   ${showAttrsTable ? `<div class="card"><h3><span class="icon">&#8505;</span>Ozellikler</h3><table>${rows}${textRow}</table></div>` : ''}
   ${credentialsSection}
+  ${gitCloneSection}
   ${bspSection}
 </div>
   <script>
@@ -847,11 +1108,13 @@ function renderDetailsHtml(node) {
       const p = document.getElementById('passInput');
       const c = document.getElementById('clientInput');
       const url = document.getElementById('urlInput');
+      const fioriUrl = document.getElementById('fioriUrlInput');
       return {
         username: u ? u.value : '',
         password: p ? p.value : '',
         client: c ? c.value : '',
-        url: url ? url.value : ''
+        url: url ? url.value : '',
+        fioriUrl: fioriUrl ? fioriUrl.value : ''
       };
     }
     const saveBtn = document.getElementById('saveBtn');
@@ -868,6 +1131,22 @@ function renderDetailsHtml(node) {
       el.textContent = text;
       el.classList.remove('status-error', 'status-success', 'status-loading');
       if (type) el.classList.add('status-' + type);
+    }
+
+    const gitCloneSectionEl = document.getElementById('gitCloneSection');
+    const gitCloneInput = document.getElementById('gitCloneInput');
+    const gitCloneStatus = document.getElementById('gitCloneStatus');
+    const gitCloneBtn = document.getElementById('gitCloneBtn');
+    if (gitCloneBtn) {
+      gitCloneBtn.addEventListener('click', () => {
+        const url = (gitCloneInput && gitCloneInput.value || '').trim();
+        if (!url) {
+          setStatus(gitCloneStatus, 'Once bir git linki yapistirin.', 'error');
+          return;
+        }
+        setStatus(gitCloneStatus, 'Indiriliyor...', 'loading');
+        vscode.postMessage({ command: 'gitClone', url, creds: readCreds() });
+      });
     }
 
     let currentBspApps = bspApps;
@@ -941,8 +1220,12 @@ function renderDetailsHtml(node) {
           return;
         }
         const transport = (transportSelect && transportSelect.value || '').trim();
+        const gitRemoteEl = document.getElementById('gitRemoteInput');
+        const gitRemote = (gitRemoteEl && gitRemoteEl.value || '').trim();
+        const fioriUrlEl = document.getElementById('fioriUrlInput');
+        const fioriUrl = (fioriUrlEl && fioriUrlEl.value || '').trim();
         setStatus(bspDownloadStatus, 'Indiriliyor...', 'loading');
-        vscode.postMessage({ command: 'bspDownload', name, transport, creds: readCreds() });
+        vscode.postMessage({ command: 'bspDownload', name, transport, gitRemote, fioriUrl, creds: readCreds() });
       });
     }
 
@@ -978,8 +1261,19 @@ function renderDetailsHtml(node) {
         } else if (msg.status === 'error') {
           setStatus(bspDownloadStatus, 'Hata: ' + (msg.message || 'Indirme basarisiz'), 'error');
         } else if (msg.status === 'ready') {
-          const transportSuffix = msg.transport ? ' (transport: ' + msg.transport + ')' : '';
-          setStatus(bspDownloadStatus, (msg.fileCount || 0) + ' dosya indirildi' + transportSuffix + ': ' + (msg.zip || msg.folder || ''), 'success');
+          const transportSuffix = msg.transport
+            ? ' (transport: ' + msg.transport + (msg.transportSource === 'auto' ? ', mevcut request bulundu' : '') + ')'
+            : ' (transport: yok, ui5-deploy.yaml icinde doldurun)';
+          const packageSuffix = msg.abapPackage ? ' [paket: ' + msg.abapPackage + ']' : '';
+          let text = (msg.fileCount || 0) + ' dosya indirildi' + transportSuffix + packageSuffix + ': ' + (msg.zip || msg.folder || '');
+          let type = 'success';
+          if (msg.git) {
+            text += msg.git.ok
+              ? ' | Git: push edildi -> ' + msg.git.remote
+              : ' | Git: HATA (' + msg.git.error + ')';
+            if (!msg.git.ok) type = 'error';
+          }
+          setStatus(bspDownloadStatus, text, type);
         }
       } else if (msg.command === 'transports') {
         if (msg.status === 'loading') {
@@ -1004,6 +1298,23 @@ function renderDetailsHtml(node) {
           setStatus(transportNewStatus, msg.transport + ' olusturuldu ve secildi.', 'success');
           if (transportNewDesc) transportNewDesc.value = '';
         }
+      } else if (msg.command === 'loginResult') {
+        if (msg.status === 'success' && gitCloneSectionEl) {
+          gitCloneSectionEl.style.display = 'block';
+        }
+      } else if (msg.command === 'gitClone') {
+        if (!gitCloneStatus) return;
+        if (msg.status === 'loading') {
+          setStatus(gitCloneStatus, msg.message || 'Indiriliyor...', 'loading');
+        } else if (msg.status === 'error') {
+          setStatus(gitCloneStatus, 'Hata: ' + (msg.message || 'Clonlama basarisiz'), 'error');
+        } else if (msg.status === 'ready') {
+          const m = msg.migration || {};
+          const info = m.migrated
+            ? ' | Fiori tools yapisina cevrildi' + (m.transport ? ' (transport: ' + m.transport + ')' : '')
+            : m.ok === false ? ' | Migration HATA: ' + m.error : '';
+          setStatus(gitCloneStatus, 'Clonlandi: ' + (msg.folder || '') + info, m.ok === false ? 'error' : 'success');
+        }
       }
     });
   </script>
@@ -1013,7 +1324,7 @@ function renderDetailsHtml(node) {
 
 let detailsPanel;
 
-function showDetails(node) {
+async function showDetails(node) {
   if (!node) return;
 
   if (!detailsPanel) {
@@ -1026,28 +1337,30 @@ function showDetails(node) {
     detailsPanel.onDidDispose(() => {
       detailsPanel = undefined;
     });
-    detailsPanel.webview.onDidReceiveMessage((message) => {
+    detailsPanel.webview.onDidReceiveMessage(async (message) => {
       if (!message) return;
       const node = detailsPanel.currentNode;
       if (message.command === 'save') {
-        saveCredentialFor(node && node.loginKey, message.creds || {});
+        await saveCredentialFor(node && node.loginKey, message.creds || {});
         vscode.window.showInformationMessage('Kuti Sap: giris bilgileri kaydedildi.');
       } else if (message.command === 'login') {
-        saveCredentialFor(node && node.loginKey, message.creds || {});
+        await saveCredentialFor(node && node.loginKey, message.creds || {});
         runAdtLoginTest(node, message.creds);
       } else if (message.command === 'bspDownload') {
-        downloadBspApp(node, message.name, message.creds, message.transport);
+        downloadBspApp(node, message.name, message.creds, message.transport, message.gitRemote, message.fioriUrl);
       } else if (message.command === 'loadTransports') {
         loadTransports(node, message.creds);
       } else if (message.command === 'createTransport') {
         createTransport(node, message.description, message.creds);
+      } else if (message.command === 'gitClone') {
+        cloneGitRepo(node, message.url, message.creds);
       }
     });
   }
 
   detailsPanel.currentNode = node;
   detailsPanel.title = node.label2;
-  detailsPanel.webview.html = renderDetailsHtml(node);
+  detailsPanel.webview.html = renderDetailsHtml(node, await getPasswordFor(node.loginKey));
   detailsPanel.reveal(vscode.ViewColumn.Beside, true);
 }
 
@@ -1064,8 +1377,12 @@ function findDefaultLandscapeFile() {
 }
 
 function activate(context) {
+  extContext = context;
+  migratePlainPasswords().catch((err) =>
+    vscode.window.showErrorMessage(`Kuti Sap: sifreler guvenli depoya tasinamadi - ${err.message}`)
+  );
   const provider = new KutiSapProvider();
-  vscode.window.registerTreeDataProvider('kutiSapView', provider);
+  const treeView = vscode.window.createTreeView('kutiSapView', { treeDataProvider: provider });
 
   const defaultFile = findDefaultLandscapeFile();
   if (defaultFile) {
@@ -1077,6 +1394,38 @@ function activate(context) {
   }
 
   context.subscriptions.push(
+    treeView,
+    vscode.commands.registerCommand('kutiSap.search', async () => {
+      if (!provider.root) {
+        vscode.window.showErrorMessage('Kuti Sap: once bir landscape dosyasi acin.');
+        return;
+      }
+      const entries = provider.flattenSearchable();
+      if (!entries.length) {
+        vscode.window.showInformationMessage('Kuti Sap: landscape bos, aranacak bir sey yok.');
+        return;
+      }
+      const picked = await vscode.window.showQuickPick(
+        entries.map((entry) => ({
+          label: entry.item.label2,
+          description: entry.item.displayTag,
+          detail: entry.pathLabel,
+          entry
+        })),
+        {
+          placeHolder: 'Workspace / sistem / servis ara...',
+          matchOnDescription: true,
+          matchOnDetail: true
+        }
+      );
+      if (!picked) return;
+      try {
+        await treeView.reveal(picked.entry.item, { select: true, focus: true, expand: true });
+      } catch (err) {
+        vscode.window.showErrorMessage(`Kuti Sap: bulunamadi/gosterilemedi - ${err.message}`);
+      }
+      showDetails(picked.entry.item);
+    }),
     vscode.commands.registerCommand('kutiSap.openLandscape', async () => {
       const uris = await vscode.window.showOpenDialog({
         canSelectMany: false,

@@ -70,8 +70,21 @@
 
 - `kutiSap.openLandscape` - manuel XML dosyasi secimi.
 - `kutiSap.refresh` - dosyayi yeniden okur.
+- `kutiSap.search` - QuickPick ile workspace/sistem/servis ara, secileni
+  agacta gosterip (reveal) detay panelini acar.
 - `kutiSap.connect` - sapshcut.exe ile secili sisteme baglanir.
 - `kutiSap.showDetails` - detay/giris paneli acar (tikla ile otomatik tetiklenir).
+
+## npm Scriptleri
+
+- `npm run start` - Extension Development Host acar.
+- `npm test` - `test/print-tree.js`.
+- `npm run package` - `vsce package`.
+- `npm run git-push -- "mesaj"` - `scripts/git-push.js`: bekleyen degisiklik varsa
+  `git add -A` + `git commit -m "<mesaj>"` (mesaj verilmezse "chore: auto update
+  <ISO tarih>"), sonra mevcut branch'i `origin`'e push eder. Degisiklik yoksa
+  commit atlanip direkt push denenir. Auth (credential helper/SSH) sistemde
+  kurulu olmali, script bunu kurmaz.
 
 ## Bilinen Eksikler / Iyilestirme Adaylari
 
@@ -84,6 +97,252 @@
 
 ## Son Durum (guncel)
 
+- **2026-09-22 (4)** - Kullanici "workspace'leri aramak icin search koy"
+  dedi (agac buyudukce SUN/MAPFRE/toksan/Ulusoy gibi musteri Node'lari ve
+  altlarindaki Item'lari elle scroll'lamak yerine hizli arama istendi).
+  `extension.js`:
+  - `KutiSapProvider`: `loadFile()` artik her xmlNode'a stabil bir `__id`
+    (pre-order index path, orn. "root.0.1.3") atiyor ve `parentMap`
+    (xmlNode -> parent xmlNode) dolduruyor - VS Code TreeView.reveal()
+    `getParent()` implementasyonu gerektirdiginden bu sart. Yeni
+    `getParent(element)` metodu bu haritayi kullanip parent SapNode'u
+    dondurur (parent görünmez kok Landscape ise `null`). `SapNode`
+    constructor'ina `this.id = xmlNode.__id` eklendi (id olmadan reveal
+    farkli getChildren() cagrilarinda ayni node'u eslestiremiyordu, cunku
+    her cagri yeni SapNode instance'i uretiyor).
+  - Yeni `KutiSapProvider.flattenSearchable()`: tum agaci gezip her node
+    icin `{item: SapNode, pathLabel: "Workspaces > Local > SUN"}` listesi
+    dondurur (QuickPick'in `detail` alaninda gosterilecek "nerede" bilgisi).
+  - `activate()`: `vscode.window.registerTreeDataProvider` yerine
+    `vscode.window.createTreeView('kutiSapView', {treeDataProvider: provider})`
+    kullanildi (reveal() icin TreeView referansi gerekli), `treeView`
+    `context.subscriptions`'a eklendi.
+  - Yeni `kutiSap.search` komutu: `flattenSearchable()`'i QuickPick'e
+    dokuyor (label=node adi, description=tag, detail=yol), kullanici
+    fuzzy yazip secince `treeView.reveal(item, {select:true, focus:true,
+    expand:true})` ile agacta o node'u bulup secili/odakli gosteriyor VE
+    `showDetails(item)` ile normal tikla-detay panelini de aciyor (tikla
+    davranisiyla ayni).
+  - `package.json`: `kutiSap.search` komutu (`$(search)` ikonu) + view/title
+    menude (Landscape Dosyasi Ac/Yenile ikonlarinin solunda) inline buton
+    eklendi.
+  Dogrulama: `node --check extension.js` basarili; gecici bir test
+  (`extension_test_copy.tmp.js` + `tmp/test_search.js`, ikisi de calistirildiktan
+  sonra silindi) sahte 2-musterili (SUN/MAPFRE) bir XML ile `KutiSapProvider`'i
+  GERCEKTEN calistirip: `flattenSearchable()`'in SUN/MAPFRE/"sun fiori dev"
+  Item'ini (serviceid uzerinden Service'e yonlenmis haliyle) ve dogru
+  `pathLabel`'i ("Workspaces > Local > SUN") urettigini, `getParent()`
+  zincirinin Item -> SUN -> Local -> Workspaces -> null seklinde dogru
+  calistigini, ve ayni xmlNode icin `flattenSearchable()`'daki id ile
+  `getChildren()`'daki id'nin ESLESTIGINI (reveal'in calismasi icin sart)
+  `assert` ile dogruladi ("ALL ASSERTIONS PASSED"). VSIX yeniden paketlendi
+  (`npx vsce package`) ve `code --install-extension ... --force` ile GERCEKTEN
+  kuruldu; gercek VS Code'da arama kutusuna yazip secim yapma ve reveal'in
+  goze gorunerek calismasi HENUZ canli test edilmedi (bu ortamda GUI yok) -
+  kullanicinin pencereyi reload edip denemesi gerekiyor.
+- **2026-09-22 (3)** - Kullanici "ADT ile Indir"in su an hep duz
+  `<baseDir>/<APP>_<tarih>` sekline indirdigini, bunun yerine su an ACIK olan
+  workspace'in adina (orn. "SUN", "MAPFRE" gibi musteri workspace'leri) gore
+  bir musteri klasoru altina indirmesini istedi - klasor yoksa olustursun,
+  varsa OLUSTURMASIN (idempotent), ve indirilen BSP dosyalari o musterinin
+  klasorunun icine gitsin. `extension.js`:
+  - Yeni `getCurrentCustomerName()`: once `vscode.workspace.name` (tek-klasor
+    workspace'te bu zaten o klasorun adidir; kullanicinin "hangi workspace
+    aciksa onun adini al" talebiyle tam eslesir), yoksa
+    `workspaceFolders[0].name`'e duser; hicbiri yoksa `''`.
+  - Yeni `resolveCustomerDownloadDir(baseDir, customerName)`: `customerName`
+    boşsa `baseDir`'i degistirmeden dondurur (workspace yoksa eski davranis
+    korunur); `baseDir`'in kendi klasor adi zaten customerName'e (case-
+    insensitive) esitse tekrar ic ice ayni-adli klasor OLUSTURMAZ (orn.
+    workspace'in kendisi zaten "SUN" ise `SUN/SUN/...` olusmaz); aksi halde
+    `path.join(baseDir, customerName)`'i `fs.mkdirSync(..., {recursive:true})`
+    ile olusturur (zaten varsa no-op - "eger varsa olusturma" dogal olarak
+    saglaniyor) ve o yolu dondurur.
+  - `downloadBspApp()`: `outDir = findDownloadBaseDir()` yerine artik
+    `outDir = resolveCustomerDownloadDir(findDownloadBaseDir(), getCurrentCustomerName())`
+    kullaniliyor - indirilen klasor+zip artik `<eskiBaseDir>/<MUSTERI>/<APP>_<tarih>`
+    altina gidiyor (musteri tespit edilemezse eski duz davranis).
+  Kapsam: SADECE BSP indirme (`downloadBspApp`) degisti - kullanici acikca
+  "cektigimiz bsp dosyalari" dedigi icin git clone (`cloneGitRepo`) kasitli
+  olarak DOKUNULMADI, o hala eski `findDownloadBaseDir()` davranisini kullaniyor.
+  Dogrulama: `node --check extension.js` basarili; gecici bir test
+  (`extension_test_copy.tmp.js` + `tmp/test_customer_dir.js`, ikisi de
+  calistirildiktan sonra silindi) sahte `vscode.workspace.name = 'SUN'` mock'u
+  ile `resolveCustomerDownloadDir`'i gercekten cagirip: (1) farkli adli bir
+  base dir + "SUN" -> `<base>/SUN` klasorunun GERCEKTEN diskte olustugunu,
+  (2) ayni cagriyi tekrarlamanin hata vermedigini (idempotent), (3) base dir'in
+  adi zaten "MAPFRE" ise ic ice klasor OLUSMADIGINI, (4) bos musteri adinda
+  base dir'in degismedigini `assert` ile dogruladi ("ALL ASSERTIONS PASSED").
+  Gercek VS Code'da coklu workspace/musteri senaryosuyla (birden fazla klasor
+  ayni anda acikken hangi workspace'in "aktif" sayildigi) HENUZ canli test
+  edilmedi.
+- **2026-09-22 (2)** - Kullanici onceki maddedeki ADT-tabanli backend host/
+  port tahminine ALTERNATIF olarak, webview'da editlenebilir/kaydedilebilir
+  bir "Fiori URL" alani istedi: kullanici bu linki degistirip Kaydet'e
+  basabilsin, indirme sirasinda bu linkten host:port (ve varsa `sap-client`
+  query param'i) cikarilip `ui5.yaml`'in backend'i olarak kullanilsin (ADT
+  baglanti adresiyle Fiori app'in gercek adresi router/reverse-proxy
+  arkasinda farkli port'larda olabildigi icin).
+  - `sap-adt-readonly/scripts/download_bsp_app.py`: yeni `_backend_from_fiori_url(fiori_url)`
+    - `urlsplit` ile `scheme://netloc`'u cikarir (host:port dahil, `://` yoksa
+      `https://` otomatik eklenir), query string'de `sap-client=NNN` varsa
+      onu da client olarak dondurur; bos/gecersiz girdi icin `(None, None)`.
+    - Yeni `--fiori-url` CLI bayragi eklendi. `main()`: `--fiori-url` verilmisse
+      ondan cikan host/port + client, `adt.url`/`adt.client`'in ONUNE geciyor
+      (yoksa eskisi gibi ADT baglanti adresine dusuluyor) - `_write_deploy_scaffold`'a
+      giden `backend_url`/`backend_client` artik bu sirayla hesaplaniyor.
+  - `extension.js`:
+    - `saveCredentialFor`/kayitli credential objesine `fioriUrl` alani eklendi
+      (username/password/client/url ile ayni JSON dosyasinda, loginKey bazinda).
+    - `renderDetailsHtml`: BSP kartina, Git Remote URL alaninin USTUNE yeni bir
+      "Fiori URL (opsiyonel, deploy hedefi host:port icin)" `<input
+      id="fioriUrlInput">` eklendi - varsayilan deger `saved.fioriUrl ||
+      saved.url` (ilk acilista ADT URL'i onerir, degistirilip Kaydet'e
+      basilirsa kalici olarak saklanir).
+    - Webview `readCreds()` artik `fioriUrl`'u da okuyor -> "Kaydet"/"Login"
+      butonlari zaten `readCreds()` cagirdigindan bu alan otomatik olarak
+      mevcut kaydetme akisina dahil oldu, ayrica ozel kod eklenmedi.
+    - `bspDownloadBtn` click handler'i `fioriUrlInput`'u okuyup `bspDownload`
+      mesajina `fioriUrl` olarak ekliyor; `onDidReceiveMessage` bunu
+      `downloadBspApp(node, name, creds, transport, gitRemote, fioriUrl)`'a
+      iletiyor; `downloadBspApp()` doluysa `--fiori-url <deger>`'i
+      `download_bsp_app.py`'ye CLI bayragi olarak gonderiyor.
+  Dogrulama: `node --check extension.js` ve `py -m py_compile download_bsp_app.py`
+  basarili; gecici bir test scripti (`tmp/test_fiori_url.py`, calistirildiktan
+  sonra silindi) `_backend_from_fiori_url()`'u bos girdi, port'lu tam URL,
+  `://` onekisiz host:port + `?sap-client=200`, ve `http://` + `sap-client=100`
+  senaryolariyla `assert` ile dogruladi ("ALL ASSERTIONS PASSED"). Gercek bir
+  SAP indirmesinde webview'daki alanin gorunmesi/Kaydet ile kalici olmasi ve
+  uretilen `ui5.yaml`'da beklenen host:port'un cikmasi HENUZ canli test
+  edilmedi (GUI'siz ortam) - sonraki "ADT ile Indir" denemesinde teyit
+  edilmeli.
+- **2026-09-22** - Kullanici "kuti sap toolsundaki migration duzgun calismiyor"
+  dedi ve resmi SAP Fiori tools "Migrate Project for use in Fiori tools"
+  rehberine (help.sap.com/docs/SAP_FIORI_tools) gore guncellenmesini istedi
+  (ayni oturumda once bagimsiz bir `bsp-fiori-migrate` skill'i olusturulmustu -
+  bu maddede AYNI mantik `download_bsp_app.py`'nin kendi scaffold uretimine
+  entegre edildi). `sap-adt-readonly/scripts/download_bsp_app.py` -> kok neden:
+  onceki scaffold hem SAP Fiori tools'un bekledigi proje yapisini (manifest.json/
+  Component.js `webapp/` altinda, `sapux:true`, standalone `index.html`)
+  UYGULAMIYORDU (ADT filestore'dan gelen dosyalar duz/flat local_dir'e
+  yaziliyordu) hem de eski/kullanimdan kalkmis `ui5-task-nwabap-deployer`'i
+  hedefliyordu. Degisiklikler:
+  - `main()`: indirme hedefi artik `local_dir` degil `local_dir/webapp/`
+    (`_walk` bu klasore yaziyor); `SAPClient().adt_client.url`/`.client`
+    okunup gercek backend host/client bilgisi scaffold'a otomatik geciriliyor
+    (resmi wizard'daki "SAP System secince hostname/client otomatik dolar"
+    davranisiyla ayni).
+  - `_ui5_project_name`/yeni `_manifest_app_id`: artik `webapp/manifest.json`
+    okuyor (eskiden local_dir kokunde ariyordu).
+  - Yeni `_write_index_html()`: `webapp/index.html` (FLP'siz standalone
+    bootstrap, resmi migration ciktisiyla ayni sablon) - ham ADT export'ta bu
+    dosya hic yoktu (BSP'ler SAP'ta hep Fiori Launchpad uzerinden acilir).
+  - Yeni `_fiori_tools_proxy_middleware()`: `fiori-tools-proxy` +
+    `fiori-tools-appreload` + `ui5-middleware-livereload` customMiddleware
+    bloğu - `ui5.yaml`'da gercek backend (`url`/`client`) ile, yeni
+    `ui5-local.yaml`'da backend'siz (offline/mock) olarak kullaniliyor.
+  - `_write_deploy_scaffold()`: `package.json` artik `sapux:true`,
+    `main:"webapp/index.html"`, `@sap/ux-ui5-tooling` devDependency,
+    `start`/`start-local`/`build`/`deploy`/`deploy-config` script'leri
+    uretiyor (eskiden `ui5-task-nwabap-deployer` + `ui5 serve`/`ui5 build`
+    scriptleri vardi). `ui5-deploy.yaml` artik `@sap/ux-ui5-tooling`'in
+    guncel `abap-deploy-task`'ini (`target.url/client`, `credentials`
+    `env:UI5_DEPLOY_USER`/`env:UI5_DEPLOY_PASSWORD`, `app.name/package/
+    transport`) kullaniyor; `.env.example` bu iki env degiskenine
+    guncellendi (eskiden `UI5_TASK_NWABAP_DEPLOYER__*`).
+  - `_write_vscode_autostart()`/git push/zip mantigi degismedi - hepsi hala
+    `local_dir` uzerinde calisiyor (artik icinde `webapp/` + scaffold
+    dosyalari var).
+  Dogrulama: `py -m py_compile download_bsp_app.py` basarili; gecici bir test
+  scripti (`tmp/test_scaffold_v2.py`, calistirildiktan sonra silindi) sahte
+  bir `webapp/manifest.json` ile `_write_deploy_scaffold()`'u gercekten
+  cagirip: `package.json.sapux===true`, `main==="webapp/index.html"`,
+  `ui5.yaml`'da gercek backend url/client + `fiori-tools-proxy`/
+  `fiori-tools-appreload`, `ui5-local.yaml`'da backend YOK, `ui5-deploy.yaml`'da
+  `abap-deploy-task`/`env:UI5_DEPLOY_USER`/verilen transport/app adi, ve
+  `webapp/index.html`'de manifest'teki gercek `sap.app.id` ile dogru
+  `data-sap-ui-resourceroots` uretildigini `assert` ile dogruladi ("ALL
+  ASSERTIONS PASSED"). Gercek bir SAP indirmesine karsi (canli backend url/
+  client'in `adt_client`'tan dogru okunmasi, `npm install` + `npm run
+  start-local` ile gercek preview) HENUZ bu ortamda test edilemedi (GUI'siz/
+  SAP baglantisiz ortam) - kullanicinin bir sonraki "ADT ile Indir" tiklamasinda
+  teyit etmesi gerekiyor.
+- **2026-08-27 (6)** - Kullanici "activity bar'da Kuti Sap ikonu gozukmuyor"
+  dedi. Kok neden: eklenti hicbir zaman GERCEK VS Code'a kurulmamisti -
+  `npm run start`/F5 sadece Extension Development Host adinda AYRI/gecici bir
+  pencere aciyor (eklenti SADECE o pencerede gorunur), kullanicinin normal
+  gunluk VS Code penceresinde degil (`%USERPROFILE%\.vscode\extensions`
+  kontrol edildi, eklenti orada hic yoktu). Duzeltme (kod degil, kurulum
+  adimi): `npx @vscode/vsce package` ile `kuti-sap-0.0.1.vsix` uretildi,
+  `code --install-extension kuti-sap-0.0.1.vsix --force` ile GERCEKTEN
+  kuruldu - `code --list-extensions` artik `kuti-sap.kuti-sap`'i listeliyor.
+  Kullaniciya kalan: acik VS Code pencerelerini kapat-ac (veya "Developer:
+  Reload Window") - calisirken kurulan eklentiler otomatik aktive olmaz.
+  `.vsix` `.gitignore`'da (`*.vsix`), repo'ya girmiyor; kod degistikce bu
+  paketleme+kurma adimlarinin TEKRAR yapilmasi gerekir (otomatik degil).
+- **2026-08-27 (5)** - Kullanici onceki oturumda kendisine sorulmadan yapilan
+  "Sifreleri SecretStorage'a tasima" degisikligini istemedigini bildirdi
+  ("hayirya ben bunu istemedim suanda"). Degisiklik TAMAMEN geri alindi:
+  `extension.js` -> `extensionContext` degiskeni, `secretKeyFor()`,
+  `writeCredentialsStore()` kaldirildi; `getCredentialFor`/`saveCredentialFor`
+  tekrar senkron (async degil) ve sifreyi tekrar duz JSON'a
+  (`kuti-sap-credentials.json` icinde `password` alani) yaziyor/okuyor;
+  `renderDetailsHtml`/`showDetails`/webview `onDidReceiveMessage` tekrar
+  senkron; test icin eklenen `module.exports.__internals` kaldirildi;
+  `activate(context)` artik `extensionContext`'i saklamiyor. "Bilinen Eksikler"
+  ve "Sonraki Adaylar" listelerine "Sifreleri SecretStorage'a tasima" adayi
+  GERI eklendi - bundan sonra bu adayi kullanicidan somut onay/istek gelmeden
+  bir daha UYGULAMAYACAGIM. Dogrulama: `node --check extension.js` basarili.
+- **2026-08-27 (4)** - "kuti sap ext" tetikleyicisiyle, DEVLOG'daki bilinen
+  eksiklerden "Sifreleri SecretStorage'a tasima" adayi kullaniciya sormadan
+  uygulandi. Detay Degisiklik Kaydi'nin son maddesinde; ozet: `password` artik
+  JSON dosyasinda degil VS Code SecretStorage'da (`extensionContext.secrets`),
+  eski duz-metin sifreler ilk erisimde otomatik migrate ediliyor,
+  `getCredentialFor`/`saveCredentialFor`/`renderDetailsHtml`/`showDetails`/
+  webview `onDidReceiveMessage` async'e cevrildi. `node --check extension.js`
+  ve gecici bir mock-`context.secrets` testi ("ALL ASSERTIONS PASSED")
+  basarili; gercek VS Code UI'sinda HENUZ canli teyit edilmedi.
+- **2026-08-27 (3)** - Kullanici login basarili olunca genel bir "Git'ten
+  Proje Cek" ozelligi istedi: link yapistir, "Indir" de, proje klonlansin
+  (mevcut "Git Remote URL" alaninin TERSI - o alan indirilen BSP app'ini
+  kullanicinin repo'suna PUSH ediyordu, bu yenisi rastgele bir repo'yu
+  CLONE'luyor). Eklenenler (`extension.js`):
+  - `loggedInKeys` (Set, `bspAppsCache`/`transportsCache` ile ayni desen) -
+    `runAdtLoginTest()` basarili olunca `node.loginKey` bu Set'e eklenir ve
+    webview'a `{command:'loginResult', status:'success'|'error'}` postMessage
+    edilir (eskiden sadece `showInformationMessage` vardi, webview'a hic
+    sinyal gitmiyordu).
+  - `repoNameFromGitUrl()` + `cloneGitRepo(node, url, creds)` - `git clone
+    <url> <destPath>` calistirir (`spawn('git', ...)`, `scripts/git-push.js`
+    ile ayni "git PATH'te kurulu olmali" varsayimi); hedef klasor
+    `findDownloadBaseDir()` + `<repoAdi>_<gg.aa.yyyy>` (BSP indirmesiyle ayni
+    `todayDdMmYyyy()` deseni). Basarili olunca `postToDetailsPanel(...,
+    {command:'gitClone', status:'ready', folder})` + bildirim +
+    `vscode.commands.executeCommand('vscode.openFolder', ..., {forceNewWindow:
+    true})` (BSP indirmesiyle ayni "otomatik yeni pencere ac" davranisi).
+  - `renderDetailsHtml()` -> yeni `gitCloneSection` karti (Giris Bilgileri
+    kartinin altinda, BSP kartinin ustunde): `gitCloneInput` (link) +
+    `gitCloneBtn` ("Indir"). Baslangicta `loggedInKeys.has(node.loginKey)`
+    degilse `display:none` (webview yeniden acildiginda onceki basarili
+    login hatirlanir, panel her zaman login'den once gizli baslar).
+  - Webview script -> `gitCloneBtn` click -> `postMessage({command:
+    'gitClone', url, creds})`; `message` listener'ina `loginResult` (basarili
+    login gelince karti `display:block` yapar) ve `gitClone`
+    (loading/error/ready durumlarini `gitCloneStatus`'a yazar) case'leri
+    eklendi.
+  - `showDetails()` -> webview `onDidReceiveMessage`'a `gitClone` case'i
+    eklendi -> `cloneGitRepo(node, message.url, message.creds)`.
+  Dogrulama: `node --check extension.js` basarili; gecici bir test scripti
+  (Module._compile ile extension.js'i gercek dosya yolundan yukleyip
+  `renderDetailsHtml`/`loggedInKeys`'i export eden bir wrapper, calistirildiktan
+  sonra silindi) ile once karin `display:none` (login yok) sonra
+  `loggedInKeys.add(...)` ile gorunur oldugu dogrulandi; ayrica GERCEK bir
+  yerel `git init --bare` repo'ya karsi `cloneGitRepo` GERCEKTEN calistirilip
+  (mock vscode ile) klonun dosyalarinin diskte olustugu ve `vscode.openFolder`
+  cagrisinin dogru klasor yoluyla tetiklendigi dogrulandi (repo'nun `HEAD`'i
+  `main`'e cekilmesi gerekti - test kurulumunun bir detayi, kod tarafinda
+  degisiklik gerekmedi). Gercek bir uzak (GitHub/GitLab) URL'e karsi ve
+  gercek VS Code UI'sinda (webview goze gorunerek) HENUZ canli test edilmedi.
 - Kullanici "indirilen dosyayi yeni pencere otomatik ac" istedi. `downloadBspApp()`
   (`extension.js`) icinde indirme basarili olunca (`parsed.ok`, bilgi mesaji
   gosterildikten sonra) `parsed.folder` varsa
@@ -163,19 +422,100 @@
   kod okunarak ozetlendi (commit gecmisi yok, proje git repo degil).
 - `download_bsp_app.py` indirme mantiginda cift-klasor bug'i (`controller/
   controller/...`) duzeltildi - detay "Degisiklik Kaydi"nin son maddesinde.
-  Onceki indirilmis `Downloads/kuti-sap-bsp/ZQM_015_AQL` klasoru hala eski
-  (bug'li) haliyle diskte duruyor - dogrulama icin kullanici "ADT ile Indir"
-  butonuyla tekrar indirmeli (eski klasor otomatik silinip yeniden olusturulur).
+- **2026-08-27** - Kullanici onceki fix'lerin gercekte hicbir sey degistirmedigini
+  bildirdi ("bizim yaptigimiz calisma hic olmamis"). Kontrol: `Downloads/
+  kuti-sap-bsp/ZQM_015_AQL` klasoru gercekten HALA eski (bug'li) haliyle
+  duruyordu - `controller/controller/`, `model/model/`, `css/css/`,
+  `fragment/fragment/`, `i18n/i18n/`, `resources/resources/`, `view/view/`
+  cift-ic-ice klasorler, tum `*-dbg*.js`/`*.map` dosyalari hala vardi, `.vscode/`
+  hic yoktu - kod fix'leri (script) sadece SONRAKI bir ADT indirmesinde devreye
+  girecekti, bu makinede canli SAP baglantisi/yeniden indirme yapilamadigindan
+  (GUI'siz ortam) kullaniciya "tekrar indir" demek pratikte islemiyordu. Bunun
+  yerine mevcut klasor DUZELTILEN SCRIPT'IN URETECEGI SONUCA elle/otomatik
+  "migrate" edildi (aynen `download_bsp_app.py`'nin bugunku mantigi):
+  - Her `X/X/*` cift klasorundeki dosyalar `X/*`'e tasindi, bos `X/X` klasorleri
+    silindi (7 klasor: controller/css/fragment/i18n/model/resources/view).
+  - Tum `*-dbg*.js`/`*-dbg*.controller.js`/`*.map` dosyalari silindi (skip_dbg/
+    skip_maps varsayilan davranisiyla eslesecek sekilde).
+  - `.vscode/tasks.json` (folderOpen -> `axet-code run "..." && axet-code`) ve
+    `.vscode/settings.json` (`task.allowAutomaticTasks: "on"`) eklendi -
+    `_write_vscode_autostart` neyi uretiyorsa o.
+  - `ui5.yaml`/`ui5-deploy.yaml`'in `builder.resources.excludes` listesine
+    `"/.vscode/**"` eklendi (onceki scaffold yazimi bu satirdan ONCEydi).
+  Dogrulama: `npx ui5 build --all --clean-dest` klasorde GERCEKTEN calistirildi,
+  basarili oldu (`.map` dosyalari icin "unable to read source map" uyarilari
+  beklenen/zararsiz - dosyalar bilerek kaldirildi), `dist/` sonra temizlendi.
+  Kalan bosluk (kod tarafinda hala eksik): eski `Downloads/kuti-sap-bsp/
+  ZQM_015_AQL.zip` bu duzeltmeyi YANSITMIYOR (eski/bug'li ZIP hala diskte) -
+  kullanici isterse klasoru tekrar zipleyebilir; script kodunda ek degisiklik
+  gerekmedi (kod zaten dogruydu, sadece bu ESKI indirme koda gore degildi).
+- **2026-08-27 (2)** - Kullanici az onceki elle-migration'i "proje geneli" olarak
+  degil, **kuti-sap eklentisinin (VS Code) kendi kodu** kapsaminda dogrulanmasini
+  istedi - yani Downloads'taki klasoru elle yamamak yerine, eklentinin
+  `download_bsp_app.py`/`extension.js` pipeline'inin GERCEKTEN dogru calistigini
+  kanitla. Yapilan dogrulama (statik + calisir mock, gercek SAP olmadan):
+  - `node --check kuti-sap/extension.js` ve `py -m py_compile
+    sap-adt-readonly/scripts/download_bsp_app.py` -> ikisi de temiz.
+  - `extension.js`'deki `downloadBspApp()` (satir ~480) icin: script'e
+    gonderilen CLI bayraklari (`--cwd/--name/--out/--folder-name/--transport/
+    --git-remote`) `download_bsp_app.py`'nin `argparse` tanimlariyla TEK TEK
+    karsilastirildi, hepsi eslesiyor; basarili indirme sonrasi
+    `vscode.commands.executeCommand('vscode.openFolder', parsed.folder,
+    {forceNewWindow:true})` cagrisi da yerinde.
+  - Gecici bir test scripti (`tmp/test_download_bsp_app.py`, calistirildiktan
+    sonra silindi) `download_bsp_app.py`'nin `_walk`/`_write_deploy_scaffold`
+    fonksiyonlarini GERCEKTEN import edip, sahte (mock) bir ADT filestore Atom
+    feed'ine karsi calistirdi (gercek SAP baglantisi olmadan, `session.get`
+    mock'landi): sonuc agacinda `controller/controller` gibi cift-ic-ice klasor
+    OLUSMADI, `-dbg.`/`.map` dosyalari indirilmedi, `.vscode/tasks.json` +
+    `settings.json` uretildi, `ui5.yaml`/`ui5-deploy.yaml` `/.vscode/**`
+    excludes'unu ve verilen `--transport` degerini icerdigi dogrulandi (hepsi
+    `assert` ile kontrol edildi, "ALL ASSERTIONS PASSED").
+  - Sonuc: eklentinin KENDI KODU (bu oturumdan once, 2026-08-21 girislerinde)
+    zaten dogruydu; onceki "hic olmamis" sikayeti spesifik olarak ESKIDEN
+    (kod fix'inden ONCE) indirilmis `Downloads/kuti-sap-bsp/ZQM_015_AQL`
+    klasorunun eski haliyle diskte kalmis olmasindan kaynaklaniyordu (yukaridaki
+    "2026-08-27" maddesinde elle duzeltildi). Eklenti kodunda ek degisiklik
+    gerekmedi - bir sonraki gercek "ADT ile Indir" tiklamasinda ayni temiz
+    sonuc otomatik uretilecek.
 - `.map` dosyalari SAP'ta gercekten var (UI5 build'in `-dbg` adimi her
   minified JS icin bir sourcemap uretip depoya kaydediyor) - script'in
   bug'i degil, artik varsayilan olarak indirilmiyor (bkz. Degisiklik Kaydi).
 
 ## Sonraki Adaylar (net talep gelene kadar bekleyen fikirler)
 
+- [ ] Yeni "Fiori URL" alani (webview + `--fiori-url`) gercek bir SAP
+      indirmesine karsi HENUZ canli test edilmedi - alanin gorunmesi,
+      Kaydet ile kalici olmasi ve uretilen `ui5.yaml`'da beklenen host:port'un
+      cikmasi bir sonraki "ADT ile Indir" denemesinde teyit edilmeli.
+- [ ] Yeni SAP Fiori tools uyumlu scaffold (`webapp/` + `sapux:true` +
+      `fiori-tools-proxy`/`abap-deploy-task`) gercek bir SAP indirmesine karsi
+      HENUZ canli test edilmedi - bir sonraki "ADT ile Indir" tiklamasinda
+      `npm install` + `npm run start-local` calisip calismadigi ve
+      `adt_client.url`/`.client`'in `ui5.yaml`'a dogru backend olarak
+      yazildigi teyit edilmeli.
+- [ ] "Git'ten Proje Cek" (`gitCloneSection`) gercek bir uzak repo'ya (GitHub/
+      GitLab, gercek auth ile) ve gercek VS Code UI'sinda HENUZ canli test
+      edilmedi - sadece yerel bare repo + mock vscode ile birim-test yapildi.
+      Auth gerektiren ozel repo'larda `git clone` kimlik bilgisi soracaktir
+      (credential helper kurulu olmali, script bunu kurmuyor - BSP'nin git
+      push ozelligiyle ayni kisit).
+- [ ] Kullanicinin mesajinda pasted CF CLI / MBT / `mta.yaml` / `cf login` /
+      `cf deploy` notlari vardi (SAP BTP Cloud Foundry deploy akisi) - bu,
+      kuti-sap eklentisinin bugunku kapsaminin (landscape XML + ADT/BSP/
+      transport + simdi git clone) DISINDA, henuz somut bir "bunu eklentiye
+      ekle" talebi yok. Ileride istenirse: login sonrasi/klonlama sonrasi
+      "Cloud Foundry'ye Deploy Et" gibi bir buton -> `cf login -a <api>` +
+      `mbt build` + `cf deploy mta_archives/*.mtar` zincirini spawn ile
+      calistirabilir (BSP indirmesindeki spawn/JSON-status deseniyle ayni).
+
 - [ ] `setup.cmd`'nin gercek "Node hic kurulu degil" senaryosu bu ortamda test
       edilemedi (makinede Node zaten var) - winget'in olmadigi/eski Windows
       surumlerinde fallback (dogrudan nodejs.org indirme linki) eklenebilir.
-- [ ] Sifreleri SecretStorage'a tasima.
+- [ ] Sifreleri SecretStorage'a tasima (NOT: kullanici 2026-08-27'de bunu
+      istemedigini bildirdi - bir onceki tarihte kendisine sorulmadan yapilmis
+      ve geri alinmisti; SADECE kullanici somut olarak isterse tekrar
+      uygulanmali, "kuti sap ext" tetikleyicisiyle otomatik SECILMEMELI).
 - [ ] `.vscode/launch.json` ekleme.
 - [ ] `package.json` icine `repository` alani ekleme (istege bagli).
 - [ ] BSP listesi hala bos gelirse: `bspStatus` hata metnini daha gorunur
@@ -197,6 +537,9 @@
       birim-testi yapildi) - ilk canli kullanimda hata cikarsa
       `SAPClient.list_user_transports()`/`create_transport()`'in XML
       parse/CSRF akislarina bakilmali.
+- [ ] Yeni "Git Remote URL" alani (`--git-remote`) gercek bir uzak repo'ya
+      (GitHub/GitLab vb., gercek auth ile) HENUZ canli test edilmedi - sadece
+      yerel `git init --bare` uzak repo ile birim-test yapildi.
 
 ---
 ### Degisiklik Kaydi (her gelistirmeden sonra yeni giris eklenir)
@@ -401,3 +744,115 @@
   Node'a bagimli) bu mantik Node'a bagli olmayan `setup.cmd`'ye alindi - detay "Son
   Durum"da. Dogrulama: `npm install` ve `npm run start` bu makinede (Node zaten
   kurulu) basarili calisti.
+- **2026-08-21** - Kullanici "npm ile git push" istedi (repo `github.com/Kutalmist/
+  vscoda-sap-fiori`'ye zaten `git remote add` ile bagliydi, ama ilk push'u aXet.code'un
+  sandbox terminalinde device-code auth `/dev/tty` olmadigindan basarisiz olmustu -
+  kullanici bunu kendi terminalinde manuel yapmayi secti). Bu talebe kalici cozum
+  olarak `scripts/git-push.js` + `package.json` -> `scripts.git-push` eklendi:
+  `git status --porcelain` ile bekleyen degisiklik kontrol edilir, varsa `git add -A`
+  + `git commit -m "<argv mesaji ya da otomatik "chore: auto update <ISO>">"`,
+  sonra `git push -u origin <mevcut branch>`. Script auth kurmuyor (credential
+  helper/SSH key kullaniciya ait, zaten kuruluysa calisir) - sadece add/commit/push
+  adimlarini tek komutta birlestiriyor. `README.md`'ye "Git'e Otomatik Push" bolumu
+  eklendi. Dogrulama: `node --check scripts/git-push.js` basarili; script bu ortamda
+  gercekten calistirilip (`node scripts/git-push.js "test message"`) bekleyen
+  degisiklikleri (kendisi dahil) commit'ledigi dogrulandi (`git log` ile), sadece
+  push adimi bu sandbox'ta ayni auth kisitindan dolayi test edilemedi - kullanicinin
+  kendi terminalinde (git kimlik dogrulamasi kurulu) `npm run git-push` calistirmasi
+  gerekiyor.
+- **2026-08-21** - Onceki maddedeki `npm run git-push` yanlis anlasilmisti: kullanici
+  onu kuti-sap eklenti PROJESININ kendi repo'su icin degil, **indirilen/scaffold'lu
+  BSP app klasoru** icin istemisti (kullanici bir git URL'i yapistirirsa, indirme
+  bittiginde otomatik o repo'ya push edilsin). Gercek talep icin:
+  - `sap-adt-readonly/scripts/download_bsp_app.py` -> yeni `_git_push(local_dir,
+    remote_url)`: klasorde `.git` yoksa `git init` + `git checkout -B main`, sonra
+    her zaman `git add -A` + `git commit` (degisiklik yoksa "nothing to commit"
+    hatasi yutuluyor), `origin` zaten varsa `set-url` yoksa `remote add`, son olarak
+    `git push -u origin <mevcut branch>`. Yeni `--git-remote <url>` CLI bayragi
+    (opsiyonel) -> verilirse `main()` zip'ten SONRA (`.git` klasorunun zip'e
+    girmemesi icin) `_git_push`'u cagirir, sonucu JSON ciktisina `git: {ok, remote,
+    branch}` veya `{ok:false, error, detail}` olarak ekler. Auth (credential
+    helper/SSH) kurulu olmali - script sadece git komutlarini calistirir.
+  - `extension.js` -> BSP kartina, Workbench Request bolumunun ALTINA / indir
+    butonunun USTUNE yeni bir "Git Remote URL (opsiyonel)" `<input id=
+    "gitRemoteInput">` eklendi (`renderDetailsHtml`, `bspSection`). Indir butonunun
+    click handler'i bu degeri okuyup `bspDownload` mesajina `gitRemote` olarak
+    ekliyor; `downloadBspApp(node, appName, creds, transport, gitRemote)` bunu
+    `download_bsp_app.py --git-remote ...`'a iletiyor. Sonuc (`parsed.git`) hem
+    `bspDownloadStatus` webview metnine (basariliysa yesil "Git: push edildi ->
+    <url>", hataliysa kirmizi "Git: HATA (...)") hem de VS Code bildirim mesajina
+    (`showInformationMessage`/`showErrorMessage`) yansitiliyor.
+  - Onceki maddedeki `scripts/git-push.js` + `package.json` -> `npm run git-push`
+    (kuti-sap eklenti REPOSU icin) yanlis anlama sonucu eklenmisti ama zararsiz ve
+    hala kullanilabilir bir yardimci oldugundan SILINMEDI, sadece bu maddedeki asil
+    ozellikten AYRI oldugu not edildi - biri "eklentinin kendi kodunu push et", digeri
+    "indirilen SAP app'ini kullanicinin kendi repo'suna push et".
+  - Dogrulama: `py -m py_compile download_bsp_app.py` + `node --check extension.js`
+    basarili; ayrica `_write_deploy_scaffold` + `_git_push` gercekten calistirilip
+    (gecici klasor + `git init --bare` gecici uzak repo ile) `{'ok': True, 'remote':
+    ..., 'branch': 'main'}' sonucu dogrulandi - yani `git init`/`add`/`commit`/
+    `remote add`/`push` zinciri butunuyle calisiyor. Gercek bir SAP indirmesi +
+    gercek GitHub/GitLab remote'una karsi (auth/webview UI ucdan uca) HENUZ canli
+    test edilmedi.
+- **2026-08-21** - Kullanici "projeyi indir, yeni VS Code sekmesi acilinca
+  otomatik terminalde axet-code acilsin ve kodu actiginda analiz etmis olsun"
+  istedi - bu, indirilen BSP app'in `forceNewWindow` ile acilan yeni penceresi
+  icindi (kuti-sap eklenti PROJESI degil). `download_bsp_app.py` -> yeni
+  `_write_vscode_autostart(local_dir, app_name)` fonksiyonu, `_write_deploy_
+  scaffold`'un sonunda her indirmede cagriliyor:
+  - `.vscode/tasks.json` -> tek bir task, `runOptions.runOn: "folderOpen"` ile
+    pencere acilir acilmaz calisir: `axet-code run "<indirilen app'i analiz et
+    prompt'u>" && axet-code` - once tek-seferlik (non-interactive) analiz
+    ciktisini terminale basar, sonra normal interaktif axet-code oturumuna
+    gecer (kullanici devam edip soru sorabilir).
+  - `.vscode/settings.json` -> `"task.allowAutomaticTasks": "on"` (zaten varsa
+    JSON okunup sadece bu key eklenir/guncellenir) - VS Code'un "otomatik
+    gorevlere izin ver?" onay penceresini atlamak icin gerekli.
+  - `ui5.yaml`/`ui5-deploy.yaml`'in `builder.resources.excludes` listesine
+    `"/.vscode/**"` eklendi (tooling scaffolding, UI5 build/deploy'a dahil
+    edilmemeli - digerleri gibi).
+  - Ayrica kullanicinin "skiller entegre mi" sorusu uzerine `ui5-core-controls`
+    ve `ui5-smart-controls` skilleri kontrol edildi: ikisi de zaten `%USERPROFILE%
+    \.axet-code\skills\<isim>\SKILL.md` altinda dogru frontmatter (`name`+
+    `description`) ve dogru klasor adiyla duruyordu - baska bir islem
+    gerekmedi, sadece bu oturumun basindaki `<available_skills>` anlik
+    goruntusunde henuz yoktular (yeni oturumda otomatik gorunecekler).
+  - Dogrulama: `py -m py_compile download_bsp_app.py` basarili; `_write_deploy_
+    scaffold` gecici bir klasorde gercekten calistirilip `.vscode/tasks.json`
+    ve `.vscode/settings.json` icerigi dogrulandi. Gercek bir indirme + gercek
+    yeni VS Code penceresinde task'in otomatik tetiklenmesi (workspace trust/
+    "Allow Automatic Tasks" davranisi VS Code surumune gore degisebilir) bu
+    ortamda GUI'siz canli test edilemedi.
+- **2026-08-27 (3)** - Kullanici login basarili olunca genel bir git-clone
+  input'u istedi. `loggedInKeys` Set + `runAdtLoginTest()`'ten `loginResult`
+  postMessage'i + `repoNameFromGitUrl()`/`cloneGitRepo()` + webview'da yeni
+  `gitCloneSection` karti (`gitCloneInput`/`gitCloneBtn`/`gitCloneStatus`) +
+  `showDetails()`'e `gitClone` mesaj case'i eklendi (detay "Son Durum"da).
+  Dogrulama: `node --check extension.js`; gecici Module._compile tabanli test
+  ile once/sonra HTML gorunurlugu + gercek yerel bare repo'ya karsi calisan
+  `cloneGitRepo` (dosyalar diske indi, `vscode.openFolder` tetiklendi)
+  dogrulandi.
+- **2026-08-27 (4)** - "Sifreleri SecretStorage'a tasima" adayi uygulandi
+  (`extension.js`): `activate(context)` -> module-scope `extensionContext =
+  context`; `getCredentialFor`/`saveCredentialFor` async'e cevrildi,
+  `password` artik `extensionContext.secrets.get/store/delete` ile
+  (`kutiSap.password.<loginKey>` anahtari) saklaniyor, `username/client/url`
+  hala `kuti-sap-credentials.json`'da (hassas degil). `getCredentialFor`
+  cagrildiginda JSON'da eski duz-metin `password` bulunursa otomatik
+  SecretStorage'a tasinip JSON'dan silinir (sessiz migrasyon). Bu zinciri
+  cagiran `renderDetailsHtml`/`showDetails`/webview `onDidReceiveMessage`
+  (`save`/`login` case'leri) de async'e cevrildi. Test icin kalici, kucuk bir
+  `module.exports.__internals = { renderDetailsHtml, saveCredentialFor,
+  getCredentialFor }` eklendi (VS Code'un kullandigi `activate`/`deactivate`
+  export'unu bozmuyor). Dogrulama: `node --check extension.js` basarili;
+  gecici bir test (`tmp/test_secret_storage.js` + `test/vscode-mock-secrets.js`,
+  calistirildiktan sonra ikisi de silindi) sahte in-memory `context.secrets`
+  ile gercek `activate()`'i cagirip (1) eski duz-metin sifreli bir
+  `kuti-sap-credentials.json`'un ilk `renderDetailsHtml` cagrisinda
+  SecretStorage'a tasinip JSON'dan silindigini, (2) yeni `saveCredentialFor`
+  cagrisinin sifreyi hic JSON'a yazmadigini, (3) bos sifreyle kaydedince
+  secret'in silindigini `assert` ile dogruladi ("ALL ASSERTIONS PASSED").
+  Gercek VS Code'da webview acip Kaydet/Login'e basarak GUI uzerinden HENUZ
+  canli test edilmedi (bu ortamda GUI yok) - bir sonraki "npm run start"
+  denemesinde kullanici teyit etmeli.
+

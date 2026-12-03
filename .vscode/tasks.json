@@ -1,0 +1,20 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "aXet.code: Analiz + Baslat",
+      "type": "shell",
+      "command": "axet-code run \"Bu 'kuti-sap' VS Code eklenti projesini analiz et: DEVLOG.md, extension.js, xmlParser.js ve package.json dosyalarini oku; mimariyi, DEVLOG.md'deki 'Son Durum' ve 'Sonraki Adaylar' bolumlerini kisaca ozetle.\" && axet-code",
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": false,
+        "focus": true
+      },
+      "runOptions": {
+        "runOn": "folderOpen"
+      },
+      "problemMatcher": []
+    }
+  ]
+}

@@ -32,6 +32,21 @@ VS Code eklentisi: `SAPUILANDSCAPE.xml` dosyasini okur ve icerigini Activity Bar
   klasor ikonuna tiklayip `SAPUILANDSCAPE.xml` dosyasini sec.
 - `npm test` -> `test/print-tree.js` ile ornek XML agacini konsola yazdirir (VS Code'a bagimsiz).
 
+## Git'e Otomatik Push
+
+Degisiklikleri tek komutla commit + push etmek icin:
+
+```bash
+npm run git-push -- "commit mesajin"
+```
+
+- Bekleyen degisiklik varsa `git add -A` + `git commit -m "<mesaj>"` yapar (mesaj
+  verilmezse otomatik "chore: auto update <tarih>" kullanilir), sonra mevcut branch'i
+  `origin`'e push eder.
+- Bekleyen degisiklik yoksa commit adimini atlar, direkt push dener.
+- Git kimlik dogrulamasi (credential helper / SSH key) sistemde zaten kurulu olmali;
+  bu script sadece `git add`/`commit`/`push` calistirir, auth kurmaz.
+
 ## Paketleme (opsiyonel)
 
 VSIX paketi olusturup baska bir VS Code'a kurmak icin:
