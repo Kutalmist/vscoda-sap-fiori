@@ -2,7 +2,7 @@
   "name": "kuti-sap",
   "displayName": "Kuti Sap",
   "description": "SAPUILANDSCAPE.xml dosyasini okuyup renkli agac yapisinda gosterir",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "publisher": "kuti-sap",
   "icon": "resources/icon.png",
   "engines": {
