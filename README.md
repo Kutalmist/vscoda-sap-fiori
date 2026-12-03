@@ -22,6 +22,21 @@ VS Code eklentisi: `SAPUILANDSCAPE.xml` dosyasini okur ve icerigini Activity Bar
   `npm install`'u calistirir).
 - Node.js zaten kuruluysa: `npm install` yeterli (bagimlilik yok, sadece Node surumunu dogrular).
 
+### SAP islemleri icin gereksinim: sap-adt-readonly toolkit
+
+ADT login, Z* BSP listesi, BSP indirme/migration ve workbench request islemleri Python
+script'leriyle yapilir ve aXet.code **sap-adt-readonly** toolkit'ine ihtiyac duyar. Toolkit bu
+repoda yoktur, ayrica kurulmalidir:
+
+- Varsayilan konum: `%USERPROFILE%\.axet-code\skills\sap-adt-readonly\scripts`
+  (farkli bir yerdeyse `kutiSap.sapToolkitScriptsPath` ayarindan belirtin)
+- Bu klasorde su dosyalar bulunmali: `run_check_logon.py`, `list_z_bsp_apps.py`,
+  `list_transports.py`, `create_transport.py`, `download_bsp_app.py`, `sap_adt_lib.py`,
+  `sap_client.py`, `object_types.py`, `guardrails.py`, `auth/`
+- `python/download_bsp_app.py` bu repodaki guncel surumdur; toolkit klasorundekiyle ayni
+  tutulmalidir (degisiklikten sonra toolkit klasorune kopyalayin).
+- Python 3 (`py` / `python`, `kutiSap.pythonPath` ayari) ve `requests`, `python-dotenv` paketleri gerekir.
+
 ## Calistirma / Test (gelistirme modu)
 
 - `npm run start` -> VS Code CLI (`code`) ile bu klasoru "Extension Development Host" olarak acar
@@ -63,4 +78,5 @@ Olusan `.vsix` dosyasini VS Code'da **Extensions: Install from VSIX...** ile kur
 - `package.json` - eklenti manifesti (komutlar, view, activity bar)
 - `extension.js` - eklenti giris noktasi, TreeDataProvider
 - `xmlParser.js` - bagimliliksiz, hafif XML parser
+- `python/download_bsp_app.py` - BSP indirme + SAP Fiori tools migration (sap-adt-readonly toolkit ile calisir)
 - `resources/icon.svg` - activity bar ikonu
